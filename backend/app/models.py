@@ -159,6 +159,9 @@ class InventoryMovement(Base):
     quantity = Column(Numeric(12, 2), nullable=False)
 
     reference = Column(String(100), nullable=True)
+    reference_type = Column(String(50), nullable=True)
+    reference_id = Column(UUID(as_uuid=True), nullable=True)
+    notes = Column(Text, nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),
@@ -169,15 +172,29 @@ class InventoryMovement(Base):
     __table_args__ = (
         Index("ix_inventory_movements_business_id", "business_id"),
         Index("ix_inventory_movements_store_product", "store_id", "product_id"),
+        Index("ix_inventory_movements_reference", "reference_type", "reference_id"),
+        Index(
+            "ix_inventory_movements_business_product_created",
+            "business_id",
+            "product_id",
+            "created_at",
+        ),
         CheckConstraint(
             "quantity <> 0",
             name="ck_inventory_movement_quantity_nonzero",
         ),
         CheckConstraint(
-            "movement_type IN ('purchase', 'sale', 'adjustment', 'return')",
+            "movement_type IN ('opening_stock', 'sale', 'purchase', 'return', 'damage', 'adjustment')",
             name="ck_inventory_movement_type",
         ),
+        CheckConstraint(
+            "(movement_type IN ('opening_stock', 'purchase', 'return') AND quantity > 0) "
+            "OR (movement_type IN ('sale', 'damage') AND quantity < 0) "
+            "OR (movement_type = 'adjustment' AND quantity <> 0)",
+            name="ck_inventory_movement_quantity_sign",
+        ),
     )
+
 
 class Sale(Base):
     __tablename__ = "sales"
@@ -197,17 +214,67 @@ class Sale(Base):
     )
 
     receipt_number = Column(String(100), nullable=True)
+    invoice_number = Column(String(100), nullable=True)
+    subtotal = Column(Numeric(12, 2), nullable=False, server_default="0.00")
+    discount = Column(Numeric(12, 2), nullable=False, server_default="0.00")
+    tax = Column(Numeric(12, 2), nullable=False, server_default="0.00")
+    total_amount = Column(Numeric(12, 2), nullable=False, server_default="0.00")
     status = Column(String(20), nullable=False, default="completed")
+    idempotency_key = Column(String(128), nullable=True)
+    request_hash = Column(String(64), nullable=True)
+    cancelled_at = Column(DateTime(timezone=True), nullable=True)
+    cancel_reason = Column(Text, nullable=True)
 
     sold_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
+    items = relationship(
+        "SaleItem",
+        back_populates="sale",
+        order_by="SaleItem.created_at",
+    )
+
     __table_args__ = (
         Index("ix_sales_business_id", "business_id"),
         Index("ix_sales_store_sold_at", "store_id", "sold_at"),
+        Index("ix_sales_business_sold_at", "business_id", "sold_at"),
+        UniqueConstraint(
+            "business_id",
+            "invoice_number",
+            name="uq_sales_business_invoice_number",
+        ),
+        UniqueConstraint(
+            "business_id",
+            "idempotency_key",
+            name="uq_sales_business_idempotency_key",
+        ),
         CheckConstraint(
-            "status IN ('completed', 'voided', 'refunded')",
+            "status IN ('completed', 'cancelled', 'voided', 'refunded')",
             name="ck_sales_status",
+        ),
+        CheckConstraint(
+            "subtotal >= 0",
+            name="ck_sales_subtotal_nonnegative",
+        ),
+        CheckConstraint(
+            "discount >= 0",
+            name="ck_sales_discount_nonnegative",
+        ),
+        CheckConstraint(
+            "discount <= subtotal",
+            name="ck_sales_discount_lte_subtotal",
+        ),
+        CheckConstraint(
+            "tax >= 0",
+            name="ck_sales_tax_nonnegative",
+        ),
+        CheckConstraint(
+            "total_amount >= 0",
+            name="ck_sales_total_amount_nonnegative",
+        ),
+        CheckConstraint(
+            "total_amount = subtotal - discount + tax",
+            name="ck_sales_total_math",
         ),
     )
 
@@ -231,8 +298,12 @@ class SaleItem(Base):
 
     quantity = Column(Numeric(12, 2), nullable=False)
     unit_price = Column(Numeric(12, 2), nullable=False)
+    line_total = Column(Numeric(12, 2), nullable=False, server_default="0.00")
 
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    sale = relationship("Sale", back_populates="items")
+    product = relationship("Product")
 
     __table_args__ = (
         Index("ix_sale_items_sale_id", "sale_id"),
@@ -244,6 +315,10 @@ class SaleItem(Base):
         CheckConstraint(
             "unit_price >= 0",
             name="ck_sale_items_unit_price_nonnegative",
+        ),
+        CheckConstraint(
+            "line_total >= 0",
+            name="ck_sale_items_line_total_nonnegative",
         ),
     )
 

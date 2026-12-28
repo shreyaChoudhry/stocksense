@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.database import engine
 from app.tenancy import get_current_business
 from app.routers.products import router as products_router
+from app.routers.sales import router as sales_router
 app = FastAPI(
     title="StockSense API",
     description="Backend API for StockSense inventory intelligence platform",
@@ -20,6 +21,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(products_router)
+app.include_router(sales_router)
 
 @app.get("/")
 def root():
