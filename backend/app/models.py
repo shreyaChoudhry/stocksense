@@ -121,6 +121,7 @@ class Product(Base):
     unit = Column(String(30), nullable=False, default="unit")
     cost_price = Column(Numeric(12, 2), nullable=True)
     selling_price = Column(Numeric(12, 2), nullable=True)
+    low_stock_threshold = Column(Numeric(12, 2), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -129,6 +130,10 @@ class Product(Base):
     __table_args__ = (
         UniqueConstraint("business_id", "sku", name="uq_business_product_sku"),
         Index("ix_products_business_id", "business_id"),
+        CheckConstraint(
+            "low_stock_threshold IS NULL OR low_stock_threshold >= 0",
+            name="ck_products_low_stock_threshold_nonnegative",
+        ),
     )
 
 
@@ -162,12 +167,17 @@ class InventoryMovement(Base):
     reference_type = Column(String(50), nullable=True)
     reference_id = Column(UUID(as_uuid=True), nullable=True)
     notes = Column(Text, nullable=True)
+    created_by = Column(UUID(as_uuid=True), nullable=True)
+    idempotency_key = Column(String(128), nullable=True)
+    request_hash = Column(String(64), nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),
         default=utc_now,
         nullable=False,
     )
+
+    product = relationship("Product")
 
     __table_args__ = (
         Index("ix_inventory_movements_business_id", "business_id"),
@@ -179,17 +189,40 @@ class InventoryMovement(Base):
             "product_id",
             "created_at",
         ),
+        Index(
+            "ix_inventory_movements_business_type_created",
+            "business_id",
+            "movement_type",
+            "created_at",
+        ),
+        Index("ix_inventory_movements_created_by", "created_by"),
+        Index(
+            "uq_opening_stock_per_store_product",
+            "business_id",
+            "store_id",
+            "product_id",
+            unique=True,
+            postgresql_where=(movement_type == "opening_stock"),
+        ),
+        UniqueConstraint(
+            "business_id",
+            "idempotency_key",
+            name="uq_inventory_movements_business_idempotency_key",
+        ),
         CheckConstraint(
             "quantity <> 0",
             name="ck_inventory_movement_quantity_nonzero",
         ),
         CheckConstraint(
-            "movement_type IN ('opening_stock', 'sale', 'purchase', 'return', 'damage', 'adjustment')",
+            "movement_type IN ("
+            "'opening_stock', 'purchase', 'stock_in', 'sale', 'return', "
+            "'sale_return', 'damage', 'loss', 'adjustment', 'adjustment_in', 'adjustment_out'"
+            ")",
             name="ck_inventory_movement_type",
         ),
         CheckConstraint(
-            "(movement_type IN ('opening_stock', 'purchase', 'return') AND quantity > 0) "
-            "OR (movement_type IN ('sale', 'damage') AND quantity < 0) "
+            "(movement_type IN ('opening_stock', 'purchase', 'stock_in', 'return', 'sale_return', 'adjustment_in') AND quantity > 0) "
+            "OR (movement_type IN ('sale', 'damage', 'loss', 'adjustment_out') AND quantity < 0) "
             "OR (movement_type = 'adjustment' AND quantity <> 0)",
             name="ck_inventory_movement_quantity_sign",
         ),

@@ -8,11 +8,16 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 SaleStatus = Literal["completed", "cancelled", "voided", "refunded"]
 MovementType = Literal[
     "opening_stock",
-    "sale",
     "purchase",
+    "stock_in",
+    "sale",
     "return",
+    "sale_return",
     "damage",
+    "loss",
     "adjustment",
+    "adjustment_in",
+    "adjustment_out",
 ]
 
 MAX_DECIMAL_12_2 = Decimal("9999999999.99")
@@ -151,6 +156,7 @@ class InventoryMovementResponse(BaseModel):
     reference_type: str | None
     reference_id: UUID | None
     notes: str | None
+    created_by: UUID | None = None
     created_at: datetime
 
 

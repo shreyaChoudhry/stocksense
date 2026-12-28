@@ -3,11 +3,10 @@ import json
 import secrets
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -17,32 +16,25 @@ from app.models import (
     Product,
     Sale,
     SaleItem,
-    Store,
     utc_now,
 )
 from app.schemas.sale import (
     InventoryMovementResponse,
-    MAX_DECIMAL_12_2,
     SaleCancelRequest,
     SaleCreate,
     SaleDetailResponse,
     SaleItemResponse,
     SaleResponse,
 )
-
-TWO_PLACES = Decimal("0.01")
-
-
-def quantize_decimal(value: Decimal) -> Decimal:
-    return value.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-
-
-def ensure_fits_numeric_12_2(value: Decimal, field_name: str) -> None:
-    if value > MAX_DECIMAL_12_2:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"{field_name} exceeds maximum supported amount ({MAX_DECIMAL_12_2})",
-        )
+from app.services.inventory import (
+    ensure_fits_numeric_12_2,
+    extract_constraint_name as _extract_constraint_name,
+    get_product_stock,
+    get_stock_balances,
+    normalize_idempotency_key,
+    quantize_decimal,
+    resolve_store,
+)
 
 
 def generate_invoice_number(sold_at: datetime) -> str:
@@ -82,108 +74,6 @@ def compute_request_hash(
     }
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
-
-
-def normalize_idempotency_key(idempotency_key: str | None) -> str | None:
-    if idempotency_key is None:
-        return None
-    stripped = idempotency_key.strip()
-    if not stripped:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Idempotency-Key header must not be blank",
-        )
-    if len(stripped) > 128:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Idempotency-Key header must be at most 128 characters",
-        )
-    return stripped
-
-
-def get_stock_balances(
-    db: Session,
-    business_id: UUID,
-    store_id: UUID,
-    product_ids: list[UUID],
-) -> dict[UUID, Decimal]:
-    """Compute current stock per product from the inventory ledger.
-
-    Current stock = SUM(signed quantity) over inventory_movements:
-    opening_stock (+), purchase (+), return (+), sale (-), damage (-), adjustment (+/-).
-    """
-    if not product_ids:
-        return {}
-
-    rows = (
-        db.query(
-            InventoryMovement.product_id,
-            func.coalesce(func.sum(InventoryMovement.quantity), Decimal("0.00")),
-        )
-        .filter(
-            InventoryMovement.business_id == business_id,
-            InventoryMovement.store_id == store_id,
-            InventoryMovement.product_id.in_(product_ids),
-        )
-        .group_by(InventoryMovement.product_id)
-        .all()
-    )
-    balances = {pid: Decimal("0.00") for pid in product_ids}
-    for product_id, balance in rows:
-        balances[product_id] = quantize_decimal(Decimal(balance))
-    return balances
-
-
-def get_product_stock(
-    db: Session,
-    business_id: UUID,
-    store_id: UUID,
-    product_id: UUID,
-) -> Decimal:
-    return get_stock_balances(db, business_id, store_id, [product_id])[product_id]
-
-
-def resolve_store(
-    db: Session,
-    business_id: UUID,
-    store_id: UUID | None,
-    require_active: bool = True,
-) -> Store:
-    if store_id is not None:
-        store = (
-            db.query(Store)
-            .filter(Store.id == store_id, Store.business_id == business_id)
-            .first()
-        )
-        if not store:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Store not found in this business",
-            )
-        if require_active and not store.is_active:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Store is inactive and cannot record sales",
-            )
-        return store
-
-    active_stores = (
-        db.query(Store)
-        .filter(Store.business_id == business_id, Store.is_active.is_(True))
-        .limit(2)
-        .all()
-    )
-    if len(active_stores) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No active store found for this business. Create a store before recording sales.",
-        )
-    if len(active_stores) > 1:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="store_id is required when the business has multiple active stores.",
-        )
-    return active_stores[0]
 
 
 def _serialize_sale(sale: Sale) -> SaleResponse:
@@ -248,12 +138,6 @@ def _load_sale_detail(db: Session, business_id: UUID, sale_id: UUID) -> SaleDeta
         **base.model_dump(),
         movements=[InventoryMovementResponse.model_validate(m) for m in movements],
     )
-
-
-def _extract_constraint_name(error: IntegrityError) -> str | None:
-    orig = getattr(error, "orig", None)
-    diag = getattr(orig, "diag", None)
-    return getattr(diag, "constraint_name", None)
 
 
 def create_sale(
@@ -432,6 +316,7 @@ def create_sale(
                     reference_type="sale",
                     reference_id=sale.id,
                     notes=f"Stock deducted for sale {invoice_number}",
+                    created_by=user_id,
                 )
             )
 
@@ -624,6 +509,7 @@ def cancel_sale(
                     reference_type="sale_cancellation",
                     reference_id=sale.id,
                     notes=reversal_note,
+                    created_by=user_id,
                 )
             )
 
