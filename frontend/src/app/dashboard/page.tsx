@@ -16,6 +16,7 @@ import {
   LogOut,
   Menu,
   Package,
+  ReceiptText,
   Search,
   Settings,
   ShieldCheck,
@@ -49,6 +50,7 @@ const stockItems: StockItem[] = [
 const navigation = [
   { label: "Overview", icon: LayoutDashboard },
   { label: "Product Management", icon: Package },
+  { label: "Sales Management", icon: ReceiptText },
   { label: "Sales Analytics", icon: TrendingUp },
   { label: "Inventory Management", icon: Package },
   { label: "Demand Forecasting", icon: Activity },
@@ -249,6 +251,12 @@ export default function DashboardPage() {
               if (label === "Product Management") {
                 setActiveNav(label);
                 router.push("/dashboard/products");
+                return;
+              }
+
+              if (label === "Sales Management") {
+                setActiveNav(label);
+                router.push("/dashboard/sales");
                 return;
               }
 
